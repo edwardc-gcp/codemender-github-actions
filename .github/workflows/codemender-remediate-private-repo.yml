@@ -69,7 +69,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/bin/cm
-          key: cm-binary-${{ runner.os }}-v0.17.0
+          key: cm-binary-${{ runner.os }}-v0.22.0
 
       - name: Download & Install CodeMender CLI
         if: steps.cache-cm.outputs.cache-hit != 'true'
@@ -140,12 +140,12 @@ jobs:
             fi
           else
             echo "🔍 Batch Remediation Mode: Querying open CRITICAL and HIGH findings from CodeMender cache..."
-            FINDING_IDS=$(cm report -f json 2>/dev/null | jq -r '.[] | select((.status == "OPEN" or .status == "REOPENED" or .status == null) and (.severity == "CRITICAL" or .severity == "HIGH")) | (.finding_id // .id)' 2>/dev/null || echo "")
+            FINDING_IDS=$(cm report -f json 2>/dev/null | jq -r '.[] | select(.status != "FIXED" and .status != "DISMISSED" and (((.title // "") | startswith("[LEGACY / UNTOUCHED]")) | not) and (.severity == "CRITICAL" or .severity == "HIGH")) | (.finding_id // .id)' 2>/dev/null || echo "")
 
             if [ -z "$FINDING_IDS" ]; then
               echo "ℹ️ No prior Critical/High findings found in cache/artifact. Running rapid fallback discovery scan (--quick)..."
               cm find . --quick --sandbox=false --yes --bypass-warning
-              FINDING_IDS=$(cm report -f json 2>/dev/null | jq -r '.[] | select((.status == "OPEN" or .status == "REOPENED" or .status == null) and (.severity == "CRITICAL" or .severity == "HIGH")) | (.finding_id // .id)' 2>/dev/null || echo "")
+              FINDING_IDS=$(cm report -f json 2>/dev/null | jq -r '.[] | select(.status != "FIXED" and .status != "DISMISSED" and (((.title // "") | startswith("[LEGACY / UNTOUCHED]")) | not) and (.severity == "CRITICAL" or .severity == "HIGH")) | (.finding_id // .id)' 2>/dev/null || echo "")
             else
               COUNT=$(echo "$FINDING_IDS" | wc -w | tr -d ' ')
               echo "⚡ Restored ${COUNT} actionable CRITICAL/HIGH findings from cache/artifact."
@@ -190,7 +190,9 @@ jobs:
       - name: Clean Verification Artifacts & Inspect Working Directory Changes
         id: git_status
         run: |
-          # 1. Restore any tracked project .gitignore files in case they were modified
+          # 1. Enforce CI/CD pipeline guardrails: prevent modifications or untracked files under .github/ and restore .gitignore
+          git checkout HEAD -- .github 2>/dev/null || true
+          git clean -fd -- .github 2>/dev/null || true
           git ls-files '.gitignore' '*.gitignore' '**/.*gitignore' 2>/dev/null | xargs -r git checkout HEAD -- 2>/dev/null || true
 
           # 2. Purge internal CodeMender runtime tracking files and any untracked .gitignore created by cm

@@ -87,7 +87,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/bin/cm
-          key: cm-binary-${{ runner.os }}-v0.17.0
+          key: cm-binary-${{ runner.os }}-v0.22.0
 
       - name: Download & Install CodeMender CLI
         if: steps.cache-cm.outputs.cache-hit != 'true'
@@ -125,6 +125,7 @@ jobs:
               --diff="origin/${{ github.base_ref }}" \
               --diff-workers=16 \
               --fail-on="CRITICAL,HIGH" \
+              --duration=25m \
               --sandbox=false \
               --yes \
               --bypass-warning || status=$?
@@ -132,6 +133,7 @@ jobs:
             echo "🔬 Scheduled or On-Demand Deep Scan: Running exhaustive concurrent file-by-file audit..."
             cm find . \
               --deep-workers=8 \
+              --duration=25m \
               --sandbox=false \
               --yes \
               --bypass-warning || status=$?
@@ -139,16 +141,18 @@ jobs:
             echo "🛡️ Push or Quick Audit detected: Running rapid single-session repository scan (--quick)..."
             cm find . \
               --quick \
+              --duration=25m \
               --sandbox=false \
               --yes \
               --bypass-warning || status=$?
           fi
 
-          # Dedicated exit codes (10/20/30/40/60) indicate setup, auth, reachability, or capacity errors rather than completed scans.
+          # Exit 0 = clean, 1 = CI gate (--fail-on / --fail-on-truncation). Exit 2 (runtime/policy failure) and
+          # 10/20/30/40/50/60 (setup, execution budget, or capacity) indicate incomplete/aborted runs.
           if [ "$status" -eq 0 ] || [ "$status" -eq 1 ]; then
             echo "completed=true" >> "$GITHUB_OUTPUT"
           else
-            echo "⚠️ Scan aborted with setup/service exit code ${status}; skipping SARIF export to preserve existing alerts."
+            echo "⚠️ Scan aborted or stopped early with exit code ${status}; skipping SARIF export to preserve existing alerts."
             echo "completed=false" >> "$GITHUB_OUTPUT"
           fi
           exit "$status"

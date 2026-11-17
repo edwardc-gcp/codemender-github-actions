@@ -6,7 +6,7 @@
 
 Production-ready, turn-key **GitHub Actions workflows** and configuration templates for integrating [Google Cloud CodeMender](https://docs.cloud.google.com/gemini-enterprise-agent-platform/codemender) (`cm`) into your continuous integration and deployment pipelines.
 
-CodeMender transforms your CI/CD pipeline from a passive static analyzer into an **autonomous AI Security Co-developer** powered by Gemini reasoning models (`gemini-3.8-flash`, `gemini-3.8-flash-cyber`, and `gemini-4-argon`).
+CodeMender transforms your CI/CD pipeline from a passive static analyzer into an **autonomous AI Security Co-developer** powered by Gemini reasoning models (`gemini-3.8-flash`, `gemini-3.8-flash-cyber`, `gemini-4-argon`, and `gemini-4-carbon`).
 
 ---
 
@@ -141,7 +141,7 @@ gcloud iam workload-identity-pools providers describe ${PROVIDER_NAME} \
   * **Deep Scan Mode (Default `cm find .`)**: On weekly scheduled cron audits or when toggled via `workflow_dispatch (deep_scan: true)`, runs an exhaustive concurrent file-by-file deep scan (`--deep-workers=8`) across all discovered source files.
 * **Key Steps**:
   1. Checks out code with `persist-credentials: false`, authenticates via WIF (`google-github-actions/auth@v2`), configures `.git/info/exclude`, and runs `cm health --strict` preflight diagnostics.
-  2. Executes the event-appropriate autonomous scan (`--diff`, `--quick`, or `--deep-workers=8`) and inspects the exit code (`0` clean or `1` findings threshold vs. `10`–`60` setup/capacity errors).
+  2. Executes the event-appropriate autonomous scan (`--diff`, `--quick`, or `--deep-workers=8`, bounded with `--duration=25m`) and inspects the exit code (`0` clean or `1` CI gate threshold vs. `2` runtime/policy failure and `10`–`60` setup, budget, or capacity stops).
   3. Exports native OASIS SARIF v2.1.0 (`cm report -f sarif > results.sarif`) and `codemender-findings.json` artifact (filtering out `[LEGACY / UNTOUCHED]`) strictly when the scan completed (`steps.scan.outputs.completed == 'true'`), preventing aborted runs from uploading empty SARIF reports.
   4. Publishes formatted Markdown summary tables to `$GITHUB_STEP_SUMMARY`.
   5. Ingests findings into GitHub Code Scanning via `github/codeql-action/upload-sarif@v4` when `results.sarif` is non-empty (`!cancelled() && hashFiles('results.sarif') != ''`).
@@ -153,7 +153,7 @@ gcloud iam workload-identity-pools providers describe ${PROVIDER_NAME} \
   1. Clones repository with full Git history (`fetch-depth: 0`, `persist-credentials: false`), pins `project_paths` to `$GITHUB_WORKSPACE`, and validates readiness via `cm health --strict`.
   2. Resumes instantly without re-scanning by importing `codemender-findings.json` (`cm report import -f ...`), falling back to `cm find . --quick` only when no cached findings exist.
   3. Synthesizes security patches via `cm fix <id> --sandbox=false --yes --bypass-warning < /dev/null` (preserving cumulative edits with `--no-reset` in batch mode).
-  4. Purges internal `.cm_project`, `.exploit/`, and temporary metadata so commits strictly touch production code.
+  4. Enforces `.github/` pipeline guardrails (`git checkout HEAD -- .github`) and purges internal `.cm_project`, `.exploit/`, and temporary metadata so commits strictly touch production code.
   5. Generates dynamic, context-aware PR titles (`🛡️ [CodeMender] Fix: <Title>` or `🛡️ [CodeMender] Fix Finding <ID>`).
   6. Submits an automated, review-ready Pull Request (`peter-evans/create-pull-request@v8`) linking to GitHub Code Scanning SARIF alerts without exposing raw attack vectors publicly.
 
