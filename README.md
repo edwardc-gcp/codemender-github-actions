@@ -1,12 +1,12 @@
 # CodeMender GitHub Actions Starter
 
-[![Google Cloud](https://img.shields.io/badge/Google_Cloud-Gemini_Enterprise_Agent_Platform-4285F4?logo=google-cloud&logoColor=white)](https://cloud.google.com)
+[![Google Cloud](https://img.shields.io/badge/Google_Cloud-Gemini_platform-4285F4?logo=google-cloud&logoColor=white)](https://cloud.google.com)
 [![GitHub Actions](https://img.shields.io/badge/GitHub_Actions-CI%2FCD_Automation-2088FF?logo=github-actions&logoColor=white)](https://github.com/features/actions)
 [![License](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](LICENSE)
 
-Production-ready, turn-key **GitHub Actions workflows** and configuration templates for integrating [Google Cloud CodeMender](https://docs.cloud.google.com/gemini-enterprise-agent-platform/codemender) (`cm`) into your continuous integration and deployment pipelines.
+Production-ready, turn-key **GitHub Actions workflows** and configuration templates for integrating [Google Cloud CodeMender](https://docs.cloud.google.com/gemini-enterprise-agent-platform/agents/codemender) (`cm`) into your continuous integration and deployment pipelines.
 
-CodeMender transforms your CI/CD pipeline from a passive static analyzer into an **autonomous AI Security Co-developer** powered by Gemini reasoning models (`gemini-3.8-flash`, `gemini-3.8-flash-cyber`, `gemini-4-argon`, and `gemini-4-carbon`).
+CodeMender transforms your CI/CD pipeline from a passive static analyzer into an **autonomous AI Security Co-developer** powered by Gemini reasoning models (`gemini-3.8-flash`, `gemini-3.8-flash-cyber`, `gemini-4-argon`, `gemini-4-carbon`, `gemini-4-hydrogen`, and `gemini-4-neon`).
 
 ---
 
@@ -36,7 +36,7 @@ CodeMender transforms your CI/CD pipeline from a passive static analyzer into an
 │       ├── codemender-remediate.yml              # Autonomous patch generation & Auto-PR (Public Repos)
 │       └── codemender-remediate-private-repo.yml # Full PoC verification & Auto-PR (Private Repos)
 ├── .codemender/
-│   └── config.yaml                               # Headless CI profile & automated test gate
+│   └── config.yaml                               # Project-scoped scan & budget profile (CodeMender 0.27.0+)
 ├── .gitignore
 ├── LICENSE
 └── README.md
@@ -60,7 +60,7 @@ curl -fsSL https://raw.githubusercontent.com/edwardc-gcp/codemender-github-actio
 curl -fsSL https://raw.githubusercontent.com/edwardc-gcp/codemender-github-actions/main/.github/workflows/codemender-remediate.yml \
   -o .github/workflows/codemender-remediate.yml
 
-# 4. Download CI Headless Configuration Profile
+# 4. Download Project-Scoped Scan & Budget Configuration
 curl -fsSL https://raw.githubusercontent.com/edwardc-gcp/codemender-github-actions/main/.codemender/config.yaml \
   -o .codemender/config.yaml
 ```
@@ -93,13 +93,16 @@ export SA_NAME="codemender-ci-runner"
 export SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
 # 1. Enable required APIs
-gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com aiplatform.googleapis.com cloudresourcemanager.googleapis.com --project="${PROJECT_ID}"
+gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com aiplatform.googleapis.com cloudresourcemanager.googleapis.com serviceusage.googleapis.com --project="${PROJECT_ID}"
 
-# 2. Create Service Account and grant Gemini Agent Platform permissions
+# 2. Create Service Account and grant Gemini platform permissions
 gcloud iam service-accounts create ${SA_NAME} --display-name="CodeMender CI Runner" --project="${PROJECT_ID}"
 gcloud projects add-iam-policy-binding ${PROJECT_ID} \
   --member="serviceAccount:${SA_EMAIL}" \
   --role="roles/aiplatform.user"
+gcloud projects add-iam-policy-binding ${PROJECT_ID} \
+  --member="serviceAccount:${SA_EMAIL}" \
+  --role="roles/serviceusage.serviceUsageConsumer"
 
 # 3. Create Workload Identity Pool and OIDC Provider
 gcloud iam workload-identity-pools create ${POOL_NAME} --location="global" --project="${PROJECT_ID}"

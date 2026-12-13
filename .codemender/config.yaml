@@ -1,5 +1,13 @@
-# .codemender/config.yaml - CI/CD Headless Execution Profile (CodeMender v0.22.0+)
-server: {}
+# .codemender/config.yaml - Project-Scoped CI/CD Scan & Budget Profile (CodeMender v0.27.0+)
+#
+# Note on CodeMender 0.23.0+ directional merge rules for repository configs:
+# - Safety flags (tools.confirm_commands, tools.confirm_writes, execution.interactive_mode)
+#   cannot be weakened to `false` from a repository config. Pass `--yes` on the CLI for
+#   non-interactive CI runs instead.
+# - `vcs.type` is blocked in project configs (0.25.0+); configure it in ~/.codemender/config.yaml.
+# - `build.command` in a repository config requires interactive consent when running with
+#   `--sandbox=false`. For headless unsandboxed CI runners, configure `build.command` in
+#   ~/.codemender/config.yaml (user/global scope) rather than committing it here.
 
 scan:
   extensions:
@@ -13,17 +21,11 @@ output:
   format: table   # "table", "json", "sarif", "csv"
   plain: false    # Set true (or CM_PLAIN=true) for pure-ASCII CI logs without emojis or ANSI colors
 
-tools:
-  confirm_commands: false   # Disables interactive confirmation prompts in headless CI runners
-  confirm_writes: false     # Disables interactive confirmation prompts in headless CI runners
-
 execution:
-  interactive_mode: false   # Headless CI/CD environment (no interactive terminal)
   duration: "25m"           # Max wall-clock duration per command (overridden by --duration or CM_DURATION)
   stall_detection: false    # Set true (or CM_STALL_DETECTION=on) to stop stalled tool loops
 
-vcs:
-  type: "git"
-
-build:
-  command: "cd \"$(git rev-parse --show-toplevel)\" && npm test" # Post-patch regression testing gate executed by cm fix
+# Optional post-patch regression test gate (uncomment only when running inside the sandbox,
+# or place in ~/.codemender/config.yaml for headless --sandbox=false CI runs):
+# build:
+#   command: "cd \"$(git rev-parse --show-toplevel)\" && npm test"
