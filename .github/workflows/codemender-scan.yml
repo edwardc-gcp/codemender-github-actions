@@ -114,7 +114,20 @@ jobs:
       - name: Initialize Workspace & Run Preflight Health Check
         run: |
           cm init
-          cm health --strict
+          # Retry briefly on exit code 10 (credentials) to absorb 1-2 minute WIF/IAM propagation delays
+          for attempt in 1 2 3 4 5; do
+            rc=0
+            cm health --strict || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              break
+            elif [ "$rc" -eq 10 ] && [ "$attempt" -lt 5 ]; then
+              delay=$((attempt * 15))
+              echo "⏳ WIF/IAM credentials not yet propagated (exit 10, attempt ${attempt}/5); retrying in ${delay}s..."
+              sleep "$delay"
+            else
+              exit "$rc"
+            fi
+          done
 
       - name: Execute Autonomous Security Scan
         id: scan
