@@ -38,6 +38,10 @@ jobs:
       security-events: write  # Upload SARIF to GitHub Code Scanning
       actions: read           # Required to upload SARIF from private repositories
 
+    outputs:
+      completed: ${{ steps.scan.outputs.completed }}
+      pr_blocking_findings: ${{ steps.export.outputs.pr_blocking_findings }}
+
     env:
       FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
 
@@ -133,12 +137,15 @@ jobs:
         id: scan
         run: |
           status=0
+          mkdir -p "$RUNNER_TEMP/codemender"
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             echo "🔍 Pull Request detected: Running differential AST scan against origin/${{ github.base_ref }} (with 1-hop impact analysis)..."
             cm find . \
               --diff="origin/${{ github.base_ref }}" \
               --diff-workers=16 \
               --fail-on="CRITICAL,HIGH" \
+              --format=json \
+              --output="$RUNNER_TEMP/codemender/diff-raw.json" \
               --duration=25m \
               --sandbox=false \
               --yes \
@@ -172,10 +179,13 @@ jobs:
           exit "$status"
 
       - name: Export Security Reports & Publish Job Summary
+        id: export
         if: ${{ !cancelled() && steps.scan.outputs.completed == 'true' }}
         run: |
+          PR_BLOCKING_COUNT=0
           if ! command -v cm >/dev/null 2>&1 || [ ! -f "$HOME/.codemender/state.db" ]; then
             echo "⚠️ Skipping report export because the CodeMender workspace state was not initialized."
+            echo "pr_blocking_findings=0" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -185,6 +195,20 @@ jobs:
           # Export actionable findings (filtering out resolved, dismissed, and [LEGACY / UNTOUCHED] technical debt)
           mkdir -p "$RUNNER_TEMP/codemender"
           jq '[.[] | select(.status != "RESOLVED" and .status != "FIXED" and .status != "DISMISSED" and ((.title // "") | contains("[LEGACY / UNTOUCHED]") | not))]' results.json > "$RUNNER_TEMP/codemender/codemender-findings.json" 2>/dev/null || cp results.json "$RUNNER_TEMP/codemender/codemender-findings.json"
+
+          # On Pull Requests, isolate strictly the blocking CRITICAL/HIGH findings introduced by this PR diff
+          if [ "${{ github.event_name }}" = "pull_request" ] && [ -f "$RUNNER_TEMP/codemender/diff-raw.json" ]; then
+            jq --arg ws "${GITHUB_WORKSPACE}/" '
+              (if type == "object" then (.findings // []) else . end)
+              | [.[]
+                 | select(((.title // "") | contains("[LEGACY / UNTOUCHED]")) | not)
+                 | select(((.severity // "") | ascii_upcase) | IN("CRITICAL", "HIGH"))
+                 | if ((.file_path // "") | startswith($ws)) then .file_path |= ltrimstr($ws) else . end]
+            ' "$RUNNER_TEMP/codemender/diff-raw.json" > "$RUNNER_TEMP/codemender/pr-blocking-findings.json" 2>/dev/null || echo '[]' > "$RUNNER_TEMP/codemender/pr-blocking-findings.json"
+            PR_BLOCKING_COUNT=$(jq 'length' "$RUNNER_TEMP/codemender/pr-blocking-findings.json" 2>/dev/null || echo "0")
+            echo "PR-scoped blocking findings for opt-in autofix: ${PR_BLOCKING_COUNT}"
+          fi
+          echo "pr_blocking_findings=${PR_BLOCKING_COUNT}" >> "$GITHUB_OUTPUT"
 
           echo "Exporting native OASIS SARIF v2.1.0 report for GitHub Code Scanning..."
           cm report -f sarif --output results.sarif
@@ -204,9 +228,243 @@ jobs:
           path: ${{ runner.temp }}/codemender/codemender-findings.json
           retention-days: 7
 
+      - name: Upload PR Blocking Findings for Opt-In Autofix
+        if: ${{ !cancelled() && github.event_name == 'pull_request' && steps.export.outputs.pr_blocking_findings > 0 }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: codemender-pr-blocking-findings
+          path: ${{ runner.temp }}/codemender/pr-blocking-findings.json
+          retention-days: 1
+
       - name: Upload SARIF Report to GitHub Code Scanning
         if: ${{ !cancelled() && hashFiles('results.sarif') != '' }}
         uses: github/codeql-action/upload-sarif@v4
         with:
           sarif_file: results.sarif
           category: codemender-autonomous-scanner
+
+  codemender-pr-autofix:
+    name: Autonomous PR Autofix (Opt-In)
+    needs: codemender-security-audit
+    # Opt-in via repository variable: CODEMENDER_PR_AUTOFIX = "true"
+    # Runs only when a same-repo PR diff scan detects blocking CRITICAL/HIGH findings.
+    if: >-
+      ${{ !cancelled() &&
+          github.event_name == 'pull_request' &&
+          vars.CODEMENDER_PR_AUTOFIX == 'true' &&
+          github.event.pull_request.head.repo.full_name == github.repository &&
+          github.actor != 'dependabot[bot]' &&
+          !startsWith(github.head_ref, 'codemender/fix-pr-') &&
+          needs.codemender-security-audit.outputs.completed == 'true' &&
+          needs.codemender-security-audit.outputs.pr_blocking_findings > 0 }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    permissions:
+      contents: write        # Push the fix branch
+      id-token: write        # Workload Identity Federation
+      pull-requests: write   # Open the fix PR targeting the PR head branch
+
+    env:
+      FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: 'true'
+
+    steps:
+      - name: Checkout PR Head Branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js Runtime (if package.json exists)
+        if: hashFiles('package.json') != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Setup Python & Test Suite (if pyproject.toml exists)
+        if: hashFiles('pyproject.toml') != ''
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+          cache-dependency-path: 'pyproject.toml'
+
+      - name: Install Python Test Dependencies
+        if: hashFiles('pyproject.toml') != ''
+        run: |
+          python -m pip install --upgrade pip
+          pip install -e ".[dev]"
+          pytest --version
+
+      - name: Authenticate to Google Cloud via WIF
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ secrets.GCP_WORKLOAD_IDENTITY_PROVIDER }}
+          service_account: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+
+      - name: Configure ADC Credentials Outside Git Workspace
+        env:
+          SA_EMAIL: ${{ secrets.GCP_SERVICE_ACCOUNT }}
+        run: |
+          mkdir -p "$HOME/.config/gcloud"
+          cp "${GOOGLE_APPLICATION_CREDENTIALS}" "$HOME/.config/gcloud/application_default_credentials.json"
+          rm -f "${GOOGLE_APPLICATION_CREDENTIALS}"
+          echo "GOOGLE_APPLICATION_CREDENTIALS=$HOME/.config/gcloud/application_default_credentials.json" >> "$GITHUB_ENV"
+          DERIVED_PROJECT=$(printf '%s' "$SA_EMAIL" | sed -n 's/.*@\([^.]*\)\.iam\.gserviceaccount\.com/\1/p')
+          if [ -n "$DERIVED_PROJECT" ]; then
+            echo "GOOGLE_CLOUD_PROJECT=$DERIVED_PROJECT" >> "$GITHUB_ENV"
+          fi
+          mkdir -p .git/info
+          printf '%s\n' .cm_project .exploit/ .pytest_cache/ '*.egg-info/' 'gha-creds-*.json' 'cm-support-bundle-*.tar.gz' >> .git/info/exclude
+
+      - name: Add local bin to PATH
+        run: |
+          mkdir -p "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: Cache CodeMender CLI Binary
+        id: cache-cm
+        uses: actions/cache@v4
+        with:
+          path: ~/.local/bin/cm
+          key: cm-binary-${{ runner.os }}-v0.28.0
+
+      - name: Download & Install CodeMender CLI
+        if: steps.cache-cm.outputs.cache-hit != 'true'
+        run: |
+          curl -fsSL -o /tmp/cm-linux-amd64.zip "https://artifactregistry.googleapis.com/download/v1/projects/cmoc-prod/locations/us/repositories/codemender-cli-production/files/cm:stable:cm-linux-amd64.zip:download?alt=media"
+          unzip -q -o /tmp/cm-linux-amd64.zip -d /tmp/cm-dist
+          chmod +x /tmp/cm-dist/cm
+          mv /tmp/cm-dist/cm "$HOME/.local/bin/cm"
+          "$HOME/.local/bin/cm" --version
+
+      - name: Download PR Blocking Findings Artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: codemender-pr-blocking-findings
+          path: /tmp/codemender-pr-artifact
+
+      - name: Initialize Workspace & Run Preflight Health Check
+        run: |
+          cm init
+          if ! grep -q '^project_paths:' "$HOME/.codemender/config.yaml" 2>/dev/null; then
+            printf '\nproject_paths:\n  - "%s"\n' "$GITHUB_WORKSPACE" >> "$HOME/.codemender/config.yaml"
+          fi
+          if [ -f "$GITHUB_WORKSPACE/pyproject.toml" ] && command -v pytest >/dev/null 2>&1; then
+            python3 - "$HOME/.codemender/config.yaml" "$GITHUB_WORKSPACE" <<'PY'
+          import re, sys
+          cfg_path, ws = sys.argv[1], sys.argv[2]
+          text = open(cfg_path, encoding="utf-8").read()
+          cmd_line = f'  command: "cd \\"{ws}\\" && pytest -q"'
+          if re.search(r'(?m)^build:\s*\n\s+command:\s*"".*', text):
+              text = re.sub(r'(?m)^(build:\s*\n)\s+command:\s*"".*', r'\1' + cmd_line, text, count=1)
+          elif not re.search(r'(?m)^build:', text):
+              text += f"\nbuild:\n{cmd_line}\n"
+          open(cfg_path, "w", encoding="utf-8").write(text)
+          PY
+          fi
+          for attempt in 1 2 3 4 5; do
+            rc=0
+            cm health --strict || rc=$?
+            if [ "$rc" -eq 0 ]; then
+              break
+            elif [ "$rc" -eq 10 ] && [ "$attempt" -lt 5 ]; then
+              delay=$((attempt * 15))
+              echo "⏳ WIF/IAM credentials not yet propagated (exit 10, attempt ${attempt}/5); retrying in ${delay}s..."
+              sleep "$delay"
+            else
+              exit "$rc"
+            fi
+          done
+
+      - name: Synthesize Patches for PR Blocking Findings
+        run: |
+          echo "📥 Importing PR-scoped blocking findings..."
+          cm report import -p "$GITHUB_WORKSPACE" -f /tmp/codemender-pr-artifact/pr-blocking-findings.json
+
+          FINDING_IDS=$(cm report -f json --status OPEN 2>/dev/null | jq -r '.[] | (.finding_id // .id)' 2>/dev/null || echo "")
+          if [ -z "$FINDING_IDS" ]; then
+            echo "No blocking PR findings imported to remediate."
+            exit 0
+          fi
+
+          for FID in $FINDING_IDS; do
+            echo "=============================================="
+            echo "  Applying autonomous patch for PR finding: ${FID}"
+            echo "=============================================="
+            cm fix "${FID}" --no-reset --sandbox=false --yes --bypass-warning < /dev/null || true
+          done
+
+      - name: Clean Runtime Metadata & Inspect Working Directory Changes
+        id: git_status
+        run: |
+          git checkout HEAD -- .github 2>/dev/null || true
+          git clean -fd -- .github 2>/dev/null || true
+          git ls-files '.gitignore' '*.gitignore' '**/.*gitignore' 2>/dev/null | xargs -r git checkout HEAD -- 2>/dev/null || true
+          find . -name ".cm_project" -delete 2>/dev/null || true
+          find . -name ".cm_*" -delete 2>/dev/null || true
+          git ls-files --others --exclude-standard | grep -E '(^|/)\.gitignore$' | xargs -r rm -f 2>/dev/null || true
+          find . -type d -name ".exploit" -prune -exec rm -rf {} + 2>/dev/null || true
+          find . -type f \( -name "PLAN.md" -o -name "LOG.md" -o -name "exploit.sh" -o -name "REPORT.md" -o -name "poc.*" -o -name "cm-support-bundle-*.tar.gz" \) -delete 2>/dev/null || true
+          rm -rf .exploit codemender-evidence .pytest_cache *.egg-info 2>/dev/null || true
+
+          if [ -n "$(git diff --name-only)" ] || [ -n "$(git status --porcelain -- ':!.codemender')" ]; then
+            echo "has_changes=true" >> "$GITHUB_OUTPUT"
+            echo "Synthesized PR autofix changes detected."
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+            echo "No source code modifications generated."
+          fi
+
+      - name: Run Post-Patch Regression Test Gate
+        id: regression_tests
+        if: steps.git_status.outputs.has_changes == 'true' && hashFiles('pyproject.toml') != ''
+        run: |
+          echo "🧪 Running full pytest regression suite against synthesized PR autofix..."
+          pytest -v
+          rm -rf .pytest_cache *.egg-info
+          echo "passed=true" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare PR Autofix Description
+        if: steps.git_status.outputs.has_changes == 'true'
+        run: |
+          TEST_CHECKBOX="[ ]"
+          if [ "${{ steps.regression_tests.outputs.passed }}" = "true" ]; then
+            TEST_CHECKBOX="[x]"
+          fi
+          cat << EOF > /tmp/pr_autofix_body.md
+          ## 🛡️ CodeMender Autonomous PR Autofix
+
+          CodeMender generated this remediation Pull Request for blocking \`CRITICAL\` / \`HIGH\` vulnerabilities detected in #${{ github.event.pull_request.number }}.
+
+          ### 📋 Remediation Details
+          * **Source Pull Request**: #${{ github.event.pull_request.number }}
+          * **Target Branch**: \`${{ github.head_ref }}\`
+          * **Next Step**: Review the diff below and merge this Pull Request into \`${{ github.head_ref }}\`—GitHub Actions will automatically re-run the CodeMender PR diff gate on #${{ github.event.pull_request.number }}.
+
+          ### 🔍 Verification Checklist
+          - [x] Scoped strictly to blocking findings introduced by #${{ github.event.pull_request.number }}
+          - [x] Internal CodeMender runtime metadata excluded from commit
+          - ${TEST_CHECKBOX} Automated CI regression test suite passing
+          - [ ] Author / Security engineer review
+
+          ---
+          *Generated by CodeMender AI Security Co-developer in GitHub Actions.*
+          EOF
+
+      - name: Open Fix Pull Request Targeting PR Branch
+        if: steps.git_status.outputs.has_changes == 'true'
+        uses: peter-evans/create-pull-request@v8
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          commit-message: 'fix(security): autonomous PR remediation synthesized by CodeMender'
+          branch: codemender/fix-pr-${{ github.event.pull_request.number }}
+          base: ${{ github.head_ref }}
+          delete-branch: true
+          title: "🛡️ [CodeMender] Autofix for PR #${{ github.event.pull_request.number }}"
+          body-path: /tmp/pr_autofix_body.md
+          labels: |
+            security
+            automated-pr
+            codemender

@@ -76,6 +76,12 @@ Configure the following secrets in your repository settings (**Settings > Secret
 | `GCP_WORKLOAD_IDENTITY_PROVIDER` | `projects/1234567890/locations/global/workloadIdentityPools/my-pool/providers/my-provider` |
 | `GCP_SERVICE_ACCOUNT` | `codemender-ci-runner@my-project-id.iam.gserviceaccount.com` |
 
+### Optional Repository Variables (**Settings > Secrets and variables > Actions > Variables**)
+
+| Variable Name | Default | Description |
+| :--- | :--- | :--- |
+| `CODEMENDER_PR_AUTOFIX` | *(unset / disabled)* | Set to `true` (e.g., `gh variable set CODEMENDER_PR_AUTOFIX --body "true"`) to automatically run the `codemender-pr-autofix` job inside `codemender-scan.yml` whenever a same-repo PR introduces blocking `CRITICAL`/`HIGH` findings—synthesizing fixes, running `pytest`, and opening a fix PR (`codemender/fix-pr-<N>`) targeting the PR branch itself. |
+
 ---
 
 ## 🛠️ Google Cloud Workload Identity Federation Setup
@@ -160,6 +166,7 @@ gcloud iam workload-identity-pools providers describe ${PROVIDER_NAME} \
   3. Exports native OASIS SARIF v2.1.0 (`cm report -f sarif --output results.sarif`) and `codemender-findings.json` artifact (filtering out `[LEGACY / UNTOUCHED]`) strictly when the scan completed (`steps.scan.outputs.completed == 'true'`), preventing aborted runs from uploading empty SARIF reports.
   4. Publishes formatted Markdown summary tables to `$GITHUB_STEP_SUMMARY`.
   5. Ingests findings into GitHub Code Scanning via `github/codeql-action/upload-sarif@v4` when `results.sarif` is non-empty (`!cancelled() && hashFiles('results.sarif') != ''`).
+  6. **(Opt-In PR Autofix)**: When repository variable `CODEMENDER_PR_AUTOFIX` is set to `true` and a same-repo PR fails `--fail-on`, the downstream `codemender-pr-autofix` job automatically checks out the PR branch (`github.head_ref`), imports strictly the PR's blocking findings, runs `cm fix` and the `pytest` regression gate, and opens a fix PR (`codemender/fix-pr-<N>`) into the PR branch. Merging the fix PR re-triggers the PR scan automatically.
 
 ### 2. `codemender-remediate.yml` (Autonomous Patch Remediation for Public Repositories)
 * **Target Audience**: Public & Open-Source Repositories (Responsible Disclosure Mode).
