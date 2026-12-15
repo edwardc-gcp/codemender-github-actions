@@ -36,7 +36,7 @@ CodeMender transforms your CI/CD pipeline from a passive static analyzer into an
 │       ├── codemender-remediate.yml              # Autonomous patch generation & Auto-PR (Public Repos)
 │       └── codemender-remediate-private-repo.yml # Full PoC verification & Auto-PR (Private Repos)
 ├── .codemender/
-│   └── config.yaml                               # Project-scoped scan & budget profile (CodeMender 0.27.0+)
+│   └── config.yaml                               # Project-scoped scan & budget profile (CodeMender 0.28.0+)
 ├── .gitignore
 ├── LICENSE
 └── README.md
@@ -93,7 +93,7 @@ export SA_NAME="codemender-ci-runner"
 export SA_EMAIL="${SA_NAME}@${PROJECT_ID}.iam.gserviceaccount.com"
 
 # 1. Enable required APIs
-gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com aiplatform.googleapis.com cloudresourcemanager.googleapis.com serviceusage.googleapis.com --project="${PROJECT_ID}"
+gcloud services enable iam.googleapis.com iamcredentials.googleapis.com sts.googleapis.com aiplatform.googleapis.com cloudresourcemanager.googleapis.com serviceusage.googleapis.com agentregistry.googleapis.com --project="${PROJECT_ID}"
 
 # 2. Create Service Account and grant Gemini platform permissions
 gcloud iam service-accounts create ${SA_NAME} --display-name="CodeMender CI Runner" --project="${PROJECT_ID}"
@@ -132,6 +132,18 @@ gcloud iam workload-identity-pools providers describe ${PROVIDER_NAME} \
   --format="value(name)"
 ```
 
+> **First-time project activation (Management boundary)**: If your standalone Google Cloud project is activating CodeMender for the first time and does not belong to an App Hub host project or app-enabled folder, create an `agent-management` capability configuration:
+> ```bash
+> PROJECT_NUMBER=$(gcloud projects describe "${PROJECT_ID}" --format="value(projectNumber)")
+> gcloud resource-manager capability-configs create agent-mgmt \
+>   --project="${PROJECT_NUMBER}" \
+>   --types=agent-management \
+>   --management-project="projects/${PROJECT_NUMBER}" \
+>   --display-name="Agent Management"
+> ```
+>
+> **Multi-repository / Terraform deployments**: For organization-wide enforcement or containerized isolation (local gVisor or Cloud Run jobs), see Google Cloud's official [CodeMender CI/CD Terraform Reference Implementations](https://github.com/GoogleCloudPlatform/ai-security/tree/main/codemender/cicd).
+
 ---
 
 ## ⚙️ Workflow Breakdown
@@ -145,7 +157,7 @@ gcloud iam workload-identity-pools providers describe ${PROVIDER_NAME} \
 * **Key Steps**:
   1. Checks out code with `persist-credentials: false`, authenticates via WIF (`google-github-actions/auth@v2`), configures `.git/info/exclude`, and runs `cm health --strict` preflight diagnostics.
   2. Executes the event-appropriate autonomous scan (`--diff`, `--quick`, or `--deep-workers=8`, bounded with `--duration=25m`) and inspects the exit code (`0` clean or `1` CI gate threshold vs. `2` runtime/policy failure and `10`–`60` setup, budget, or capacity stops).
-  3. Exports native OASIS SARIF v2.1.0 (`cm report -f sarif > results.sarif`) and `codemender-findings.json` artifact (filtering out `[LEGACY / UNTOUCHED]`) strictly when the scan completed (`steps.scan.outputs.completed == 'true'`), preventing aborted runs from uploading empty SARIF reports.
+  3. Exports native OASIS SARIF v2.1.0 (`cm report -f sarif --output results.sarif`) and `codemender-findings.json` artifact (filtering out `[LEGACY / UNTOUCHED]`) strictly when the scan completed (`steps.scan.outputs.completed == 'true'`), preventing aborted runs from uploading empty SARIF reports.
   4. Publishes formatted Markdown summary tables to `$GITHUB_STEP_SUMMARY`.
   5. Ingests findings into GitHub Code Scanning via `github/codeql-action/upload-sarif@v4` when `results.sarif` is non-empty (`!cancelled() && hashFiles('results.sarif') != ''`).
 
@@ -154,9 +166,9 @@ gcloud iam workload-identity-pools providers describe ${PROVIDER_NAME} \
 * **Trigger**: Nightly scheduled runs (`0 3 * * *`) or manual dispatch (`workflow_dispatch`) with optional finding ID target.
 * **Key Features**:
   1. Clones repository with full Git history (`fetch-depth: 0`, `persist-credentials: false`), pins `project_paths` to `$GITHUB_WORKSPACE`, and validates readiness via `cm health --strict`.
-  2. Resumes instantly without re-scanning by importing `codemender-findings.json` (`cm report import -f ...`), falling back to `cm find . --quick` only when no cached findings exist.
-  3. Synthesizes security patches via `cm fix <id> --sandbox=false --yes --bypass-warning < /dev/null` (preserving cumulative edits with `--no-reset` in batch mode).
-  4. Enforces `.github/` pipeline guardrails (`git checkout HEAD -- .github`) and purges internal `.cm_project`, `.exploit/`, and temporary metadata so commits strictly touch production code.
+  2. Resumes instantly without re-scanning by importing `codemender-findings.json` (`cm report import -f ...`; supports `0.28.0` `--exclude`, `--ignore-file`, and `--use-cmignore` filters for third-party SAST reports), falling back to `cm find . --quick` only when no cached findings exist.
+  3. Automatically detects Python (`pyproject.toml`) or Node.js (`package.json`) projects, configures runner-scoped `build.command` (`pytest -q`) in `~/.codemender/config.yaml` for Python repositories, and synthesizes security patches via `cm fix <id> --sandbox=false --yes --bypass-warning < /dev/null` (preserving cumulative edits with `--no-reset` in batch mode).
+  4. Enforces `.github/` pipeline guardrails (`git checkout HEAD -- .github`), purges internal `.cm_project`, `.exploit/`, `.pytest_cache/`, and temporary metadata so commits strictly touch production code, and runs an automated **`pytest -v` Post-Patch Regression Test Gate** before opening the Pull Request.
   5. Generates dynamic, context-aware PR titles (`🛡️ [CodeMender] Fix: <Title>` or `🛡️ [CodeMender] Fix Finding <ID>`).
   6. Submits an automated, review-ready Pull Request (`peter-evans/create-pull-request@v8`) linking to GitHub Code Scanning SARIF alerts without exposing raw attack vectors publicly.
 

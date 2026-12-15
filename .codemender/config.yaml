@@ -1,19 +1,24 @@
-# .codemender/config.yaml - Project-Scoped CI/CD Scan & Budget Profile (CodeMender v0.27.0+)
+# .codemender/config.yaml - Project-Scoped CI/CD Scan & Budget Profile (CodeMender v0.28.0+)
 #
 # Note on CodeMender 0.23.0+ directional merge rules for repository configs:
 # - Safety flags (tools.confirm_commands, tools.confirm_writes, execution.interactive_mode)
 #   cannot be weakened to `false` from a repository config. Pass `--yes` on the CLI for
 #   non-interactive CI runs instead.
+# - `scan.extensions.include` blocks sensitive secret extensions (.env, .pem, .key, .p12,
+#   .pfx, .crt, .credentials) in project-scoped configs (0.28.0+).
 # - `vcs.type` is blocked in project configs (0.25.0+); configure it in ~/.codemender/config.yaml.
 # - `build.command` in a repository config requires interactive consent when running with
 #   `--sandbox=false`. For headless unsandboxed CI runners, configure `build.command` in
 #   ~/.codemender/config.yaml (user/global scope) rather than committing it here.
 
+# Optional human-readable project label for local reports and session lists (0.28.0+, [replace]):
+# project_name: "org/my-service"
+
 scan:
   extensions:
     include: [".py", ".java", ".go", ".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx", ".inl", ".ipp", ".cs", ".rs", ".kt", ".kts", ".rb", ".php", ".sol", ".tf", ".hcl"]
     exclude: [".min.js", ".generated.go", ".pb.go"]
-  exclude_dirs: ["node_modules", "vendor", "dist", "/target", "/obj", "/build", ".gradle"]
+  exclude_dirs: ["node_modules", "vendor", "dist", "/target", "/obj", "/build", ".gradle", ".venv", "venv", "__pycache__", ".pytest_cache"]
   max_file_size_kb: 2048
   incremental: true
 
@@ -28,4 +33,4 @@ execution:
 # Optional post-patch regression test gate (uncomment only when running inside the sandbox,
 # or place in ~/.codemender/config.yaml for headless --sandbox=false CI runs):
 # build:
-#   command: "cd \"$(git rev-parse --show-toplevel)\" && npm test"
+#   command: "cd \"$(git rev-parse --show-toplevel)\" && pytest -q"

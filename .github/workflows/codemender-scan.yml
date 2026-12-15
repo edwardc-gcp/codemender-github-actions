@@ -49,7 +49,8 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Setup Node.js Runtime
+      - name: Setup Node.js Runtime (if package.json exists)
+        if: hashFiles('package.json') != ''
         uses: actions/setup-node@v4
         with:
           node-version: '24'
@@ -87,7 +88,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.local/bin/cm
-          key: cm-binary-${{ runner.os }}-v0.27.0
+          key: cm-binary-${{ runner.os }}-v0.28.0
 
       - name: Download & Install CodeMender CLI
         if: steps.cache-cm.outputs.cache-hit != 'true'
@@ -166,14 +167,14 @@ jobs:
           fi
 
           echo "Exporting structured CodeMender findings in JSON format..."
-          cm report -f json > results.json
+          cm report -f json --output results.json
 
           # Export actionable findings (filtering out resolved, dismissed, and [LEGACY / UNTOUCHED] technical debt)
           mkdir -p "$RUNNER_TEMP/codemender"
           jq '[.[] | select(.status != "RESOLVED" and .status != "FIXED" and .status != "DISMISSED" and ((.title // "") | contains("[LEGACY / UNTOUCHED]") | not))]' results.json > "$RUNNER_TEMP/codemender/codemender-findings.json" 2>/dev/null || cp results.json "$RUNNER_TEMP/codemender/codemender-findings.json"
 
           echo "Exporting native OASIS SARIF v2.1.0 report for GitHub Code Scanning..."
-          cm report -f sarif > results.sarif
+          cm report -f sarif --output results.sarif
 
           echo "Publishing native Markdown summary to GitHub Actions Step Summary..."
           echo "## 🛡️ CodeMender Security Scan Summary" >> "$GITHUB_STEP_SUMMARY"
